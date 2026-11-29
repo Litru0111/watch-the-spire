@@ -118,12 +118,31 @@ class CurrentRunAdapter:
         """
         return local_steam_id(self.path) if getattr(self, "path", None) else ""
 
+    def _local_key(self, me: dict[str, Any]) -> str:
+        """本机玩家在**事件流里的 key**。必须和 Tracker 用的一致。
+
+        为什么不能直接用存档里的字段：实测 `current_run.save` 的
+        `players[].id` 是 **None**（早期注释说它是 Steam ID，是错的），
+        真正的数值在 `net_id`（单人局是整数 1）。
+        而 Tracker 的 `_is_local_key` 只认「存档路径里的 Steam ID」，
+        于是本机玩家以 Steam ID 为 key 登记，HP 却发到 `"1"` 名下 ——
+        实时页的 HP/金币永远是 None，血条空着（实测踩过）。
+
+        统一规则：**有 Steam ID 就用它**（Tracker 认这个），
+        取不到路径时才退回 `net_id`/`id`。
+        """
+        steam = self.local_steam_id()
+        if steam:
+            return steam
+        return str(me.get("net_id") or me.get("id") or "")
+
     def snapshot(self, st: dict[str, Any] | None) -> dict[str, Any]:
         """整理出「实时状态」需要的一组真实数值。
 
         字段名以实测为准：角色是 `character_id`（不是 character）、
-        本机玩家是 `net_id`。逐层曲线里当前楼层的 stats 可能还没写（会是 0/0），
-        所以**实时 HP 一律取 players[0].current_hp**，那是权威值。
+        本机玩家的数值在 `current_hp` / `net_id`。逐层曲线里当前楼层的
+        stats 可能还没写（会是 0/0），所以**实时 HP 一律取
+        players[<本机>].current_hp**，那是权威值。
         """
         me = self.me(st)
         if not me:
@@ -141,7 +160,8 @@ class CurrentRunAdapter:
             "act": int(st.get("current_act_index") or 0) + 1,
             "seed": self.seed(st),
             "character": self._char_id(me),
-            "player_id": str(me.get("id") or me.get("net_id") or ""),
+            # 关键：用 Tracker 认同的那个 key，而不是存档里的原始字段
+            "player_id": self._local_key(me),
             # 对局模式与自定义修正项。
             # 存档里 `game_mode` 会是 "custom"，`modifiers` 形如
             # [{"id": "MODIFIER.DRAFT"}]；早先这里写死 "standard"，
@@ -393,9 +413,14 @@ class CurrentRunAdapter:
         """
         if not st:
             return []
-        # 本机玩家的 id：存档里字段名是 `id`（Steam ID），
-        # 不是 net_id / player_id —— 用错字段会一直是空串（实测踩过）。
-        me_id = str(self.me(st).get("id") or "")
+        # 本机是谁：先按 me() 认人，再按 `player_stats[].player_id` 匹配。
+        # 注意 `player_stats[].player_id` 是**局内序号**（单人局恒为 1），
+        # 不是 Steam ID —— 只有多人局里它才等于 Steam ID。
+        # 早先这里写「存档里字段名是 id（Steam ID）」，实测该字段为 None，
+        # 于是永远匹配不上、静默回退到 stats[0]（多人局会画成别人）。
+        me = self.me(st) or {}
+        me_ids = {str(x) for x in (me.get("id"), me.get("net_id"), me.get("player_id"))
+                  if x is not None}
         players = st.get("players") or []
         out: list[dict[str, Any]] = []
         floor = 0
@@ -404,9 +429,9 @@ class CurrentRunAdapter:
                 floor += 1
                 stats = pt.get("player_stats") or []
                 s = None
-                if me_id:
+                if me_ids:
                     s = next((x for x in stats
-                              if str(x.get("player_id") or "") == me_id), None)
+                              if str(x.get("player_id") or "") in me_ids), None)
                 s = s or (stats[0] if stats else None)
                 if not s or not s.get("max_hp"):
                     continue        # 当前楼层还没结算，跳过（别把 0/0 画进曲线）

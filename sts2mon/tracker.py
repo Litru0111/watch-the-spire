@@ -552,7 +552,9 @@ class Tracker:
         # 和「带 HP/gold」两条路径被调，而战斗中的 PLAYER_STAT 走的是
         # `c = self._combats.get(...)` —— 战斗已存在就不会再调，
         # 于是玩家的 char_id / 名字永远补不上（实测：本机一直显示占位符名字与空角色）。
-        self._track_player(pid, str(d.get("char_id") or ""),
+        # `character` 是存档源用的字段名（snapshot 里就叫这个），
+        # 只认 `char_id` 会让实时页的角色一直显示 `?`（实测踩过）。
+        self._track_player(pid, str(d.get("char_id") or d.get("character") or ""),
                            str(d.get("player_name") or ""))
         authoritative = bool(d.get("hp_authoritative"))
         if node is not None and (d.get("hp") is not None

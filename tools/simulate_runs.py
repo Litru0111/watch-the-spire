@@ -106,15 +106,27 @@ class TrueRun:
 
 
 # ----------------------------------------------------------------- 造数据
-# 卡牌池：从**真实名称库**里取（这样卡名能解析成中文、is_card 判定成立）。
-# 早先用写死的英文卡 ID，结果名称库里没有 → 适配器把它当成了「非卡牌」，
-# 造出一堆假 bug。
+# 卡牌池：从**真实名称库**里取，而且必须满足两条，否则会造出假 bug：
+#
+#   1. 中文名能**往返**：`canonical(name) == cid`。重名很常见
+#      （5 张「打击」、5 张「防御」，各角色 + 各模组各一套），
+#      往返不成立时下游按名字查回来会拿到**另一个** ID。
+#   2. `is_card(cid)` 为真。模组卡牌有时没进 `.NET` 基类表，
+#      会被错分类成怪物（实测 `LEX_NINJA2_CARD_MAN_TOO_WEAK` 判成 kind=3）。
+#      这种卡进池子后，适配器判定「这不是卡牌」，模拟器就报「牌名不是卡牌」。
+#
+# 这两条以前只靠「名字不是 ASCII」筛，模组一多就会撞上（实测踩过）。
 def _card_pool() -> list[str]:
+    table = (getattr(G, "by_kind", {}) or {}).get(1, {})       # KIND_CARD
     cards: list[str] = []
-    for kind, table in getattr(G, "by_kind", {}).items():
-        if kind == 1:                     # KIND_CARD
-            cards = [cid for cid, name in table.items()
-                     if name and not name.isascii()]
+    for cid, name in table.items():
+        if not name or name.isascii():
+            continue
+        if G.canonical(name) != cid:      # 重名 → 名字查不回来
+            continue
+        if not G.is_card(cid):            # 分类不可靠（模组卡常见）
+            continue
+        cards.append(cid)
     if len(cards) >= 8:
         return cards
     return ["SHIV", "NEUTRALIZE", "SURVIVOR"]     # 兜底（库里卡太少时）
