@@ -114,12 +114,12 @@ watch-the-spire doctor
 | `run_history` | 正常对局 | 游戏落盘的 `.run` |
 | `replay` | 回放残留（`demo` 重放出来的假对局） | `end_time - start_time` 与 `run_time` 差几十秒 |
 | `live-aborted` | 开局就退 / 回主菜单时落下的空局 | 无结局且时长极短 |
-| `mod-forbidden` | **用了会改写卡牌/怪物的 mod** | 见下 |
+| `mod-forbidden` | **用了会改写卡牌/怪物的 mod** | 见下（日志 + 牌库两条判据） |
 
 `mod-forbidden` 目前涵盖 **东尼算法（AutoAnthony）** 与 **怪物东尼（MonsterAnthony）**：
 它们每局随机重写卡牌效果或怪物数值，那种对局的伤害、胜率跟正常对局没有可比性。
 
-判定方式：`.run` 存档里**没有** mod 列表（这一点实测确认过），所以只能读游戏日志 ——
+判定方式（一）：`.run` 存档里**没有** mod 列表（这一点实测确认过），所以只能读游戏日志 ——
 真正被加载的 mod 会留下 `[ModLaunchManager] loading <id> in the game's context`，
 被禁用的 mod 只有 `Skipping loading mod <id>` 与 `Found mod manifest file`，
 两者必须区分，否则会把「装了但关掉」的 mod 算进来。日志按会话切分
@@ -131,13 +131,22 @@ watch-the-spire doctor
 日志被清掉的历史对局**一律保留** —— 宁可放过，也不误杀。
 `sts2mon doctor` 的最后几行会直接告诉你「本局会话加载了 N 个 mod」以及是否命中。
 
+**第二条判据：牌组里有牌库中不存在的卡。** 这条不看日志，只看数据本身 ——
+对局牌组里出现了游戏牌库里根本没有的卡（例如东尼算法生成的 `CHAOS_SILENT_CARD012`），
+那就只可能是有 mod 在开局时改写/生成过卡牌。阈值是「至少 2 张，且占牌组 20% 以上」：
+牌库本身有缺口（`SCARE` 这张牌在 `.pck` 里没有译名，正常对局会偶然命中 1 张），
+而真被改写的对局是 22/24、18/32，两者区间差得很远。
+好处是**历史对局也判得了**（不依赖还留着的日志）；代价是对「只改怪物不改卡牌」的
+mod 无效，所以两条判据并列保留，任一命中都不进列表。
+
 ### 能力边界（不掩饰）
 
 - 对局存档**离开该层才写入**，所以实时数据有一层延迟；战斗内数据来自 DamageMeter。
 - `.run` 里**没有**「本机是谁」的字段，只能靠存档路径里的 Steam ID 推断。
 - **无法检测是否用过 SL（读档）** —— 游戏不留下任何痕迹。
-- **mod 检测依赖游戏日志**：日志被游戏清掉或从没打开过游戏日志时无法判断，
-  这类对局会保留（不猜）。
+- **mod 检测有两条判据，各有盲区**：日志判据只能覆盖「还有日志的时段」，
+  但连「只改怪物不改卡牌」的 mod 也抓得到；牌库判据覆盖全部历史，
+  但只对「卡牌被改写」有效。两条都不命中 ≠ 一定没用 mod（例如只改事件的 mod）。
 - **中文名不依赖 mod**：由 `extract` 从游戏本体的本地化表提取成名称库；
   没跑过 `extract` 且没装 DanmakuSpire 时，才会退化成英文 ID。
   少数**未实装/隐藏内容**在游戏里没有译文，这类 ID 会缺名（属正常，不是提取 bug）。
@@ -177,7 +186,7 @@ sts2mon.cmd doctor
 
 ```bat
 python tools\selftest.py                 # 端到端
-python tools\selftest_validity.py        # 无效对局（回放残留 / 空局 / 含禁用 mod）的识别与隐藏
+python tools\selftest_validity.py        # 无效对局（回放残留 / 空局 / 含禁用 mod）的识别与隐藏，45 项
 python tools\simulate_runs.py --runs 25  # 黑箱模拟器（不需要游戏）
 python tools\verify_sim_kills.py         # 验证模拟器「真能抓到 bug」（注入历史 bug 看是否报错）
 ```
@@ -206,6 +215,7 @@ python tools\verify_sim_kills.py         # 验证模拟器「真能抓到 bug」
 | `sts2mon/model.py` | 数据模型 + SQLite 持久化（含自愈式列迁移） |
 | `sts2mon/summary.py` | 局后总结与评分 |
 | `sts2mon/mods.py` | 从游戏日志判定每局加载了哪些 mod（排除改写卡牌/怪物的对局） |
+| `sts2mon/glossary.py` | `game_card_ids()`：游戏牌库的静态卡牌清单（牌库判据用） |
 | `sts2mon/effects.py` | 卡牌/遗物文案与数值（含升级增量） |
 | `sts2mon/web.py` | HTTP 服务与 JSON 接口 |
 | `sts2mon/assets/dashboard.html` | 整个前端（单文件，无构建步骤） |

@@ -213,11 +213,20 @@ class Dashboard:
                         rt = int(r.get("run_time") or 0)
                         if str(r.get("source") or "") == "mod-forbidden":
                             valid_by_run[rid] = False
-                            notes = r.get("notes") or {}
-                            names = (notes.get("forbidden_mods")
-                                     if isinstance(notes, dict) else None) or []
-                            invalid_by_run[rid] = ("含改写卡牌/怪物的 mod"
-                                                   + ("：" + "、".join(names) if names else ""))
+                            _notes = r.get("notes") if isinstance(r.get("notes"), dict) else {}
+                            _nm = _notes.get("forbidden_mods")
+                            _uc = _notes.get("unknown_cards")
+                            if _uc:
+                                # 卡牌对不上牌库：这是「卡牌被改写」的直接证据。
+                                # notes 里只留前 20 个卡名，张数要读 unknown_card_count
+                                # （22 张的局会被截断成 20，直接 len() 会报错数）。
+                                _n = int(_notes.get("unknown_card_count") or len(_uc))
+                                invalid_by_run[rid] = (
+                                    f"含牌库里没有的卡牌 {_n} 张（卡牌被 mod 改写）"
+                                    + ("：" + "、".join(_nm) if _nm else ""))
+                            else:
+                                invalid_by_run[rid] = "含改写卡牌/怪物的 mod" + (
+                                    "：" + "、".join(_nm) if _nm else "")
                         elif str(r.get("source") or "") in ("replay", "live-aborted"):
                             valid_by_run[rid] = False
                             invalid_by_run[rid] = ("回放残留"

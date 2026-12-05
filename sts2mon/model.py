@@ -335,8 +335,10 @@ class RunState:
         5. **含改写卡牌/怪物的 mod**（`source == "mod-forbidden"`）
            `AutoAnthony`（东尼算法）/`MonsterAnthony`（怪物东尼）每局重新生成卡牌效果
            或怪物属性，这些对局的评分与统计**彼此不可比**，也不该混进历史统计。
-           判据见 `sts2mon/mods.py`：`.run` 存档里没有 mod 列表，只能靠游戏日志的
-           会话窗口；由 `Store.mark_forbidden_mod_runs()` 打标。
+           两条独立判据：① 游戏日志的会话窗口里加载了名单内的 mod
+           （见 `sts2mon/mods.py`，由 `Store.mark_forbidden_mod_runs()` 打标）；
+           ② 牌组里出现了游戏牌库里没有的卡（见 `Store.mark_unknown_card_runs()`，
+           阈值 2 张且 ≥20%，不依赖日志，历史对局也判得了）。
         """
         if str(self.source or "") in ("replay", "live-aborted", "mod-forbidden"):
             return False
@@ -474,6 +476,56 @@ class RunState:
 
 def _json(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def _json_load(text: str) -> Any:
+    return json.loads(text)
+
+
+# 「牌库里没有的卡牌」判据的阈值：至少 2 张，且占牌组 20% 以上。
+# 实测牌库有缺口（`SCARE` 一张在 `.pck` 里没有译名，4 场正常对局各命中 1 张），
+# 而真正被 mod 改写的对局是 22/24、18/32 —— 两者差得很远，阈值取中间很安全。
+_UNKNOWN_CARD_MIN = 2
+_UNKNOWN_CARD_RATIO = 0.2
+
+
+def _bare_card_id(raw: str) -> str:
+    """`CARD.CHAOS_SILENT_CARD012` → `CHAOS_SILENT_CARD012`。"""
+    s = str(raw or "").strip()
+    if "." in s:
+        head, tail = s.split(".", 1)
+        if head.isupper() and tail:
+            return tail
+    return s
+
+
+def _deck_card_ids(deck: Any) -> list[str]:
+    """把 `deck` 列还原成卡牌 ID 列表。
+
+    这一列历史上存过三种形态，都要能吃下：
+    列表、JSON 文本、以及**被 JSON 编码过两次**的文本
+    （测试里直接给字符串赋值时会这样，真实数据里也见过）。
+    """
+    for _ in range(3):
+        if isinstance(deck, list):
+            break
+        if not isinstance(deck, str):
+            return []
+        try:
+            deck = _json_load(deck)
+        except Exception:
+            return []
+    if not isinstance(deck, list):
+        return []
+    out: list[str] = []
+    for c in deck:
+        if isinstance(c, str) and c:
+            out.append(c)
+        elif isinstance(c, dict):
+            cid = c.get("id") or c.get("card_id") or ""
+            if cid:
+                out.append(str(cid))
+    return out
 
 
 # 这些列在 SQLite 里可能以文本形式返回 "0"/"1"，需要还原成数字（否则 bool("0") 为真）
@@ -1338,6 +1390,53 @@ class Store:
             self.execute("UPDATE runs SET source='mod-forbidden', notes=? "
                          "WHERE run_id=?", (_json(notes), rid))
             marked.append((rid, list(names)))
+        return marked
+
+    def mark_unknown_card_runs(self, known_cards) -> list[tuple[str, list[str]]]:
+        """把「对局里出现了牌库里没有的卡牌」的对局标成 `source='mod-forbidden'`。
+
+        `known_cards` 传 `glossary.game_card_ids()`：**游戏牌库**的静态卡牌 ID 集合
+        （来自 `.pck` + `.dll` 类型表，不含模组运行时生成的卡）。
+
+        返回 `[(run_id, 未匹配卡牌 ID 列表), ...]`。
+
+        **为什么这条判据比日志可靠**：它只看数据本身 —— 对局的牌组里出现了
+        游戏牌库里根本没有的卡（例如东尼算法生成的 `CHAOS_SILENT_CARD012`），
+        那就只可能是有 mod 在开局时改写/生成了卡牌。不依赖日志，历史对局也能判。
+
+        **为什么还要阈值**：牌库偶有缺口（实测 `SCARE` 这张牌在 `.pck` 里
+        查不到译名，4 场正常对局各命中 1 张），所以「至少要 2 张对不上」
+        且「占比 ≥ 20%」才算。实测真实数据里 254 场只有 2 场命中
+        （22/24、18/32），其余最坏 1/23，区分度极大。
+        """
+        marked: list[tuple[str, list[str]]] = []
+        for r in self.all_run_rows():
+            rid = str(r["run_id"])
+            src = str(r.get("source") or "")
+            if src in ("replay", "live-aborted"):
+                continue
+            if r.get("live") or src == "live":
+                continue
+            already = src == "mod-forbidden"
+            ids = _deck_card_ids(r.get("deck"))
+            if not ids:
+                continue
+            unknown = sorted({_bare_card_id(c) for c in ids
+                              if _bare_card_id(c) not in known_cards})
+            unknown = [u for u in unknown if u]
+            if len(unknown) < _UNKNOWN_CARD_MIN:
+                continue
+            if len(unknown) / max(1, len(ids)) < _UNKNOWN_CARD_RATIO:
+                continue
+            notes = r.get("notes") or {}
+            if not isinstance(notes, dict):
+                notes = {}
+            notes["unknown_cards"] = unknown[:20]
+            notes["unknown_card_count"] = len(unknown)
+            self.execute("UPDATE runs SET source='mod-forbidden', notes=? "
+                         "WHERE run_id=?", (_json(notes), rid))
+            if not already:
+                marked.append((rid, unknown))
         return marked
 
     def all_run_rows(self) -> list[dict[str, Any]]:

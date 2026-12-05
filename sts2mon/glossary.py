@@ -183,6 +183,42 @@ def name_library_path() -> Path:
     return paths.data_dir() / "name_library.json"
 
 
+_GAME_CARDS: dict[str, frozenset[str]] = {}
+
+
+def game_card_ids() -> frozenset[str]:
+    """名称库里被确认为「卡牌」的 ID 集合 —— 即游戏牌库的静态卡牌清单。
+
+    **只认名称库**（`.pck` 里静态写死的键 + `.dll` 的类型表），
+    不认 DanmakuSpire 的 `object-catalog.json`：那份是模组运行时收集的，
+    实测含 614 个 `CHAOS_*` 条目（模组动态生成的卡），用它判断会把
+    「卡牌被改写」的对局当成正常对局。
+
+    结果按 `(路径, 大小, mtime)` 缓存，`extract` 重跑后自动失效。
+    """
+    p = name_library_path()
+    try:
+        st = p.stat()
+        key = f"{p}|{st.st_size}|{int(st.st_mtime)}"
+    except OSError:
+        return frozenset()
+    hit = _GAME_CARDS.get(key)
+    if hit is not None:
+        return hit
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return frozenset()
+    entries = data.get("names")
+    if not isinstance(entries, dict):
+        return frozenset()
+    ids = frozenset(oid for oid, e in entries.items()
+                    if isinstance(e, dict) and str(e.get("kind") or "") == "card")
+    _GAME_CARDS.clear()
+    _GAME_CARDS[key] = ids
+    return ids
+
+
 # 归一化重名时的 kind 优先级：卡牌 > 遗物 > 怪物/遭遇 > 角色 > 事件 > 其它。
 #
 # 中文重名很常见（5 张「打击」、5 张「防御」），而 `canonical()` 只能给

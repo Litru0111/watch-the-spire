@@ -14,7 +14,7 @@ from .adapters import (AnalyticsAdapter, CombatStateAdapter, CurrentRunAdapter,
                        find_current_run_files, find_run_files)
 from .analytics import Analytics
 from .events import Event, EventBus, K
-from .glossary import Glossary, default_glossary
+from .glossary import Glossary, default_glossary, game_card_ids
 from .live import LiveState, start_replay
 from .model import Store
 from . import paths
@@ -275,6 +275,23 @@ def cmd_doctor(args) -> int:
     else:
         print("[·] 没读到游戏日志，无法判断 mod；相关对局一律保留。")
 
+    # 5c. 牌组里出现了牌库里没有的卡 → 卡牌被 mod 改写（与日志独立的一条证据）
+    unknown_cards: list[str] = []
+    for r in ctx.store.all_run_rows():
+        if str(r.get("source") or "") != "mod-forbidden":
+            continue
+        notes = r.get("notes")
+        if isinstance(notes, dict) and notes.get("unknown_cards"):
+            unknown_cards.append(str(r["run_id"]))
+    if unknown_cards:
+        print(f"[!] {len(unknown_cards)} 场对局的牌组里出现了牌库里没有的卡牌"
+              f"（已判无效）: " + ", ".join(unknown_cards[:4])
+              + (" …" if len(unknown_cards) > 4 else ""))
+        print("    想放行就重跑 `extract` 把新加的卡牌收进名称库，"
+              "或删掉这些对局的 notes。")
+    else:
+        print("[✓] 没有发现牌库里查不到的卡牌。")
+
     # 6. Web 端口
     import socket
     port = args.port
@@ -331,6 +348,13 @@ def cmd_ingest(args) -> int:
                 f"（不出现在对局列表）: "
                 + ", ".join(rid for rid, _ in bad[:4])
                 + (" …" if len(bad) > 4 else ""))
+    # 更直接的证据：牌组里出现了牌库里没有的卡（卡牌被 mod 改写/生成）。
+    # 不依赖日志，历史对局也判得了。
+    unk = ctx.store.mark_unknown_card_runs(game_card_ids())
+    if unk:
+        ctx.say(f"  ⊘ {len(unk)} 场含牌库里没有的卡牌（卡牌被改写），已标记为无效: "
+                + ", ".join(f"{rid}（{len(us)} 张，如 {us[0]}）" for rid, us in unk[:3])
+                + (" …" if len(unk) > 3 else ""))
     ov = Analytics(ctx.store, ctx.g).overview()
     ctx.say(f"全局: {ov['runs']} 场 · 胜率 {ov['win_rate']}% · "
             f"共 {ov['total_floors']} 层 / {ov['total_combats']} 战 / {ov['total_turns']} 回合")
@@ -561,6 +585,12 @@ def _run_watch(ctx: Ctx, args) -> int:
                   f"（不再出现在对局列表）: "
                   + ", ".join(rid for rid, _ in bad[:4])
                   + (" …" if len(bad) > 4 else ""))
+        unk = ctx.store.mark_unknown_card_runs(game_card_ids())
+        if unk:
+            print(f"   ⊘ 标记含牌库里没有的卡牌的对局 {len(unk)} 条"
+                  f"（不再出现在对局列表）: "
+                  + ", ".join(rid for rid, _ in unk[:4])
+                  + (" …" if len(unk) > 4 else ""))
     except Exception as exc:
         print(f"   [!] 对局去重失败: {exc!r}")
 
@@ -616,6 +646,11 @@ def _run_watch(ctx: Ctx, args) -> int:
                     if hit:
                         print(f"   ⊘ 本局含 {'、'.join(hit)}，已标记为无效"
                               f"（不出现在对局列表）")
+                    unk = dict(ctx.store.mark_unknown_card_runs(game_card_ids()))
+                    hit2 = unk.get(run.run_id)
+                    if hit2:
+                        print(f"   ⊘ 本局有 {len(hit2)} 张牌库里没有的卡牌"
+                              f"（卡牌被改写），已标记为无效")
                     print(f"   ✔ 已落库: {run.run_id}（种子）· {len(run.floors)} 层 · "
                           f"{len(run.combats)} 战")
                 except Exception as exc:

@@ -43,7 +43,7 @@ def check(cond: bool, label: str, detail: str = "") -> None:
 
 
 def mk(run_id: str, *, source="run_history", start=1000.0, end=2000.0,
-       run_time=1000, floors=5, combats=3) -> RunState:
+       run_time=1000, floors=5, combats=3, deck=None) -> RunState:
     """造一场对局。
 
     注意：`RunState.floors` 是**从 `acts[].nodes` 派生的只读属性**，
@@ -52,6 +52,8 @@ def mk(run_id: str, *, source="run_history", start=1000.0, end=2000.0,
     r = RunState(run_id=run_id, seed=run_id, source=source,
                  start_time=start, end_time=end, run_time=run_time,
                  character="CHARACTER.SILENT", character_name="静默猎手")
+    if deck is not None:
+        r.deck = deck
     act = r.ensure_act(1)
     for i in range(1, floors + 1):
         n = MapNode(node_id=f"f{i:03d}", order=i, act=1, point_type="monster")
@@ -263,6 +265,55 @@ finally:
     _mods.paths.sts2_appdata = _orig_appdata
     _mods._FILE_CACHE.clear()
     _mods._SESSION_CACHE.clear()
+
+print()
+print("⑨ 牌库里没有的卡牌：卡牌被改写的最直接证据（不依赖日志）")
+# 判据：对局牌组里出现了游戏牌库里查不到的卡。真实数据里东尼算法的对局
+# 会带 18~22 张 CHAOS_* 卡，而正常对局最多 1 张（SCARE 在 .pck 里没有译名），
+# 所以阈值是「≥2 张 且 ≥20%」。
+KNOWN = {"BASH", "STRIKE_IRONCLAD", "DEFEND_IRONCLAD", "SCARE"}
+d3 = Path(tempfile.mkdtemp(prefix="sts2-uc-"))
+s3 = Store(d3 / "t.db")
+
+
+def deck(*ids: str) -> str:
+    import json as _j
+    return _j.dumps(["CARD." + i for i in ids])
+
+
+# 22/24 张查不到 —— 真实数据里 NFBDD9TN5YP6 的形态
+chaos = deck(*[f"CHAOS_SILENT_CARD{i:03d}" for i in range(22)], "BASH", "SCARE")
+s3.save_run(mk("CHAOS_RUN", start=1000.0, end=2760.0, run_time=1760, deck=chaos))
+# 1/23 查不到 —— 真实数据里 SCARE 那 4 场正常对局的形态（不能误伤）
+one = deck("SCARE", *(["BASH"] * 22))
+s3.save_run(mk("ONE_MISS", start=3000.0, end=4760.0, run_time=1760, deck=one))
+# 5/30 = 16.7%，低于 20% 阈值 → 不判
+few = deck(*[f"CHAOS_X_CARD{i:03d}" for i in range(5)], *(["BASH"] * 25))
+s3.save_run(mk("FEW_MISS", start=5000.0, end=6760.0, run_time=1760, deck=few))
+# 进行中的不动
+s3.save_run(mk("LIVE_RUN", source="live", start=7000.0, end=0.0,
+               run_time=0, deck=chaos))
+marked = s3.mark_unknown_card_runs(KNOWN)
+check([rid for rid, _ in marked] == ["CHAOS_RUN"],
+      "只有「大片对不上牌库」的那局被标记", str([r for r, _ in marked]))
+check(len(dict(marked)["CHAOS_RUN"]) == 22, "记录了具体哪些卡对不上")
+check(s3.run_row("ONE_MISS")["source"] == "run_history",
+      "1 张对不上不误伤（牌库有缺口，不是 mod）")
+check(s3.run_row("FEW_MISS")["source"] == "run_history",
+      "占比不足 20% 不判定（阈值防误伤）")
+check(s3.run_row("LIVE_RUN")["source"] == "live", "进行中的对局不动")
+n3 = s3.run_row("CHAOS_RUN")["notes"]
+check(n3.get("unknown_cards") and n3.get("unknown_card_count") == 22,
+      "证据（哪些卡、几张）留在 notes 里")
+check(s3.mark_unknown_card_runs(KNOWN) == [], "再跑一次为空（幂等）")
+check(len(s3.all_run_rows()) == 4, "只是标记，不删数据")
+# 已经被日志判过 mod-forbidden 的，只补证据、不重复计入
+s3.execute("UPDATE runs SET source='mod-forbidden' WHERE run_id='FEW_MISS'")
+check(s3.mark_unknown_card_runs(KNOWN) == [],
+      "已判过的不重复计入，但会补记证据")
+check((s3.run_row("FEW_MISS").get("notes") or {}).get("unknown_card_count") is None,
+      "占比不足的局即使已被别的原因标记，也不硬塞卡牌证据")
+s3.close()
 
 ok = sum(1 for c, _ in results if c)
 print(f"\n结果: {ok}/{len(results)} 项通过")
