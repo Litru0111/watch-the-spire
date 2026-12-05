@@ -418,6 +418,7 @@
     <div class="layout">
       <section class="panel" style="padding:10px">
         <h3 style="padding:2px 4px">对局列表 <span class="tag" id="runCount"></span></h3>
+        <div class="dim" id="runExcluded" style="font-size:11.5px;line-height:1.55;padding:0 4px 6px 4px"></div>
         <!-- 只看有效对局：库里可能混着回放残留与「开局就退」的空对局，
              这些记录对玩家没有意义，所以在 loadRuns 里就直接过滤掉，
              界面上不提供「含无效」开关（以前有过，属于多余的开发期入口）。 -->
@@ -802,6 +803,8 @@ function isCustom(r){ return (r.game_mode || 'standard') === 'custom'; }
 
 /* ---------------- 对局列表 ---------------- */
 let runsCache = [], curRun = null, curCombat = null, curPlayerSel = '';
+// /api/runs 的 summary：被剔除的 mod 对局有几场、是哪些 mod（列表标题旁的注释用）
+let runsSummary = null;
 let runMode = 'all';          // all | single | multi   （人数维度）
 // 有效性不设开关：`runsCache` 里只有有效对局（loadRuns 过滤掉了
 // 回放残留 / 空对局 / 截断采集，见后端 /api/runs 的 valid 字段）。
@@ -870,15 +873,38 @@ function renderRunList(){
   });
 }
 
+// 列表标题：有效场次 + 「另有 N 场因含有 东尼算法、怪物东尼 被剔除」的注释。
+// 注释只看后端 summary.mod_excluded（按 source 统计），不跟着当前筛选变化 ——
+// 被剔除的对局本来就不在列表里，跟着筛选走反而看不懂。
+function renderRunCount(n){
+  $('#runCount').textContent = `${n} 场`;
+  const ex = $('#runExcluded');
+  if (!ex) return;
+  const k = runsSummary ? num(runsSummary.mod_excluded) : 0;
+  if (k > 0){
+    const names = (runsSummary.mod_names || []).join('、');
+    ex.textContent = names
+      ? `另有 ${k} 场因含有 ${names} 被剔除`
+      : `另有 ${k} 场因含改写卡牌/怪物的 mod 被剔除`;
+    ex.title = (runsSummary.mod_run_ids || []).length
+      ? '已剔除: ' + runsSummary.mod_run_ids.join('、')
+      : '';
+  } else {
+    ex.textContent = '';
+    ex.title = '';
+  }
+}
+
 async function loadRuns(){
   const d = await api('/api/runs');
   // 无效对局（回放残留 / 空对局 / 截断采集）在这里就丢掉，界面上没有入口。
   // 后端仍会返回它们（valid=false + invalid_reason），
   // 排查时可以直接看 /api/runs，不必为它留一个用户开关。
   runsCache = d.runs.filter(r => r.valid !== false);
+  runsSummary = d.summary || null;
   renderRunFilter();
   renderRunList();
-  $('#runCount').textContent = `${runsOf(runMode).length} 场`;
+  renderRunCount(runsOf(runMode).length);
   // #runs?seed=XXX 可直接定位到某一场（也方便自动化截图）。
   // 指定了对局就自动切到它所属的那一类，否则列表里可能找不到它。
   let pick = wantSeed ? runsCache.find(r => r.seed === wantSeed || r.run_id === wantSeed) : null;
@@ -903,7 +929,7 @@ function switchRunMode(mode, opts){
   runMode = mode;
   renderRunFilter();
   renderRunList();
-  $('#runCount').textContent = `${runsOf(mode).length} 场`;
+  renderRunCount(runsOf(mode).length);
   if (!(opts && opts.keepSel)){
     // 原先选中的对局可能不在新列表里，那就自动选第一个，别让右侧空着
     const still = prev && runsOf(mode).some(r => r.run_id === prev);

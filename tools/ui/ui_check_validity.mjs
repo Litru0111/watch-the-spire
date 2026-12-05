@@ -57,6 +57,33 @@ R.check(gone.qualityState === 'undefined', 'runQuality 状态与相关逻辑已�
 // 计数文案不该再带「/ 总数」
 R.check(/^\d+ 场$/.test(d1.count.trim()), '计数文案为「N 场」', d1.count);
 
+// ---------- 标题旁的剔除注释 ----------
+// 被剔除的对局不进列表，但用户要知道「有几场、为什么」被剔掉了，
+// 否则数据看起来像是凭空少了。注释只认后端 summary，不跟着筛选变化。
+const apiSum = await ev(`(async () => (await (await fetch('/api/runs')).json()).summary)()`);
+R.check(!!apiSum, '接口给出 summary（剔除统计）', JSON.stringify(apiSum));
+const note = await ev(`(() => {
+  const el = document.querySelector('#runExcluded');
+  return { text: (el?.textContent || '').trim(), title: (el?.title || '').trim() };
+})()`);
+R.log(`剔除注释：「${note.text}」`);
+if (apiSum && apiSum.mod_excluded > 0) {
+  R.check(note.text.includes(`${apiSum.mod_excluded} 场`),
+    `注释写明剔除 ${apiSum.mod_excluded} 场`, note.text);
+  R.check((apiSum.mod_names || []).every(n => note.text.includes(n)),
+    '注释写明是哪个 mod', note.text);
+  R.check(note.text.includes('剔除'), '注释用的是「剔除」而不是「隐藏」', note.text);
+} else {
+  R.check(note.text === '', '没有剔除场次时不显示注释', note.text || '空');
+}
+// 切到单人/多人也不该把这个数改掉（被剔除的对局本来就不在任何筛选里）
+await ev(`document.querySelector('#runFilter .subtab[data-mode="multi"]').click()`);
+await new Promise(r => setTimeout(r, 900));
+const noteMulti = await ev(`(document.querySelector('#runExcluded')?.textContent || '').trim()`);
+R.check(noteMulti === note.text, '切换人数维度后注释不变', noteMulti);
+await ev(`document.querySelector('#runFilter .subtab[data-mode="all"]').click()`);
+await new Promise(r => setTimeout(r, 900));
+
 // ---------- 人数维度仍要工作 ----------
 await ev(`document.querySelector('#runFilter .subtab[data-mode="multi"]').click()`);
 await new Promise(r => setTimeout(r, 900));

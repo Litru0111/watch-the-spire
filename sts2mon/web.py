@@ -265,6 +265,20 @@ class Dashboard:
                                 return nm
                         return m.get("leader") or ""
 
+                    # 「对局列表 xx 场」旁边那句注释要用：剔除了几场、因为什么 mod。
+                    # 单独扫一遍 rows 是为了拿到 notes 里的 mod 名（判定链里只有理由文案）。
+                    _mod_runs: list[tuple[str, list[str]]] = []
+                    for r in rows:
+                        if str(r.get("source") or "") != "mod-forbidden":
+                            continue
+                        _n = r.get("notes") if isinstance(r.get("notes"), dict) else {}
+                        _mod_runs.append((str(r["run_id"]), list(_n.get("forbidden_mods") or [])))
+                    _mod_names: list[str] = []
+                    for _rid2, _ns in _mod_runs:
+                        for _x in _ns:
+                            if _x not in _mod_names:
+                                _mod_names.append(_x)
+
                     return self._json({"runs": [
                         {"run_id": r["run_id"], "character": char_of(r),
                          # 是否值得出现在列表里。回放残留与「空对局」判为无效，
@@ -290,7 +304,17 @@ class Dashboard:
                          "badges": effects.badges(
                              (meta_by_run.get(str(r["run_id"])) or {}).get("mine") or []),
                          "deck_size": r["deck_size"], "relic_count": r["relic_count"]}
-                        for r in rows]})
+                        for r in rows],
+                        # 列表标题的注释：无效对局有多少、其中多少是 mod 改写。
+                        # `valid` 是界面真正会显示的条数（前端再过滤一次，口径一致）。
+                        "summary": {
+                            "total": len(rows),
+                            "valid": sum(1 for v in valid_by_run.values() if v),
+                            "mod_excluded": len(_mod_runs),
+                            "mod_names": _mod_names,
+                            "mod_run_ids": [rid for rid, _ in _mod_runs][:10],
+                            "other_excluded": len(invalid_by_run) - len(_mod_runs),
+                        }})
 
                 if path == "/api/run":
                     rid = (q.get("id") or [""])[0]
