@@ -110,58 +110,88 @@ chk(layout.cols >= 2, '详情主体至少两栏（地图/逐层 + 总结/战斗�
     `${layout.cols} 栏: ${layout.gridCols}`);
 chk(layout.pageExtra <= 2, '整页仍不溢出', `${layout.pageExtra}px`);
 
-// ---------- ③ 排行榜排序 ----------
+// ---------- ③ 多人排行榜排序 ----------
+// 契约（dashboard.html 的 renderLeaderboard）：表头 = 玩家 / 评分 / 输出 / 承伤 / 终局 HP；
+// 数字列的按钮带 data-sort（personal_score|damage_dealt|damage_taken|hp_end），
+// 当前列的表头带 aria-sort，按钮文字后缀 ▼/▲；本机玩家所在的 tr 带 .me 且名字后有 ★。
+// 早期版本这里查 `.rank` 单元格和 data-sort="total"（那时候有独立名次列、叫「总分」），
+// 排行榜改版后这两样都不存在了 —— 断言必须跟着当前 DOM 走，否则一改版就假红。
 P('');
 P('③ 多人排行榜排序');
 const readBoard = () => ev(`(() => {
   const rows = [...document.querySelectorAll('#boardBody tbody tr')];
+  const ths = [...document.querySelectorAll('#boardBody th')];
+  const activeTh = ths.find(h => h.hasAttribute('aria-sort'));
+  const num = el => { const v = parseFloat((el.textContent || '').replace(/,/g, ''));
+                      return Number.isFinite(v) ? v : null; };
   return {
     tag: (document.getElementById('boardTag') || {}).textContent || '',
-    header: [...document.querySelectorAll('#boardBody th')].map(h => h.textContent.trim()),
-    order: rows.map(r => ({
-      name: r.children[1].textContent.trim().split('\\n')[0],
-      total: parseFloat(r.children[2].textContent) || 0,
-      me: r.classList.contains('me'),
-    })),
-    ranks: rows.map(r => r.querySelector('.rank').textContent),
+    header: ths.map(h => h.textContent.trim().replace(/\\s*[▼▲]\\s*$/, '')),
+    activeSort: (document.querySelector('#boardBody th[aria-sort] button') || {dataset:{}}).dataset.sort || '',
+    ariaSort: activeTh ? activeTh.getAttribute('aria-sort') : '',
+    order: rows.map(r => {
+      const cells = [...r.children];
+      const first = (cells[0] ? cells[0].textContent : '').trim();
+      return {
+        name: first.split('\\n')[0].replace('★', '').trim(),
+        starred: first.includes('★'),
+        me: r.classList.contains('me'),
+        nums: cells.slice(1).map(num),
+        cells: cells.slice(1).map(c => (c.textContent || '').trim()),
+      };
+    }),
   };
 })()`);
 
-let b = await readBoard();
-chk(b.order.length >= 2, '排行榜有内容', `${b.order.length} 行`);
-chk(b.ranks.join(',') === b.order.map((_, i) => i + 1).join(','), '名次连续', b.ranks.join(','));
-const desc = b.order.every((x, i, a) => i === 0 || a[i - 1].total >= x.total);
-chk(desc, '默认按总分降序', b.order.map(x => `${x.name}:${x.total}`).join(' '));
-chk(b.order.some(x => x.me), '本机玩家有高亮标记');
-
-// 切正序
-await ev(`document.querySelector('#boardBody th[data-sort="total"]').click()`);
-await sleep(700);
-let asc = await readBoard();
-const isAsc = asc.order.every((x, i, a) => i === 0 || a[i - 1].total <= x.total);
-chk(isAsc, '再点一次切换为正序', asc.order.map(x => `${x.name}:${x.total}`).join(' '));
-
-// 按维度排序（战斗效率）
-const dimKey = await ev(`(() => {
-  const th = [...document.querySelectorAll('#boardBody th[data-sort]')]
-    .find(h => h.dataset.sort !== 'total');
-  return th ? th.dataset.sort : '';
-})()`);
-if (dimKey) {
-  await ev(`document.querySelector('#boardBody th[data-sort="${dimKey}"]').click()`);
-  await sleep(700);
-  const byDim = await readBoard();
-  const dimCol = (byDim.header.findIndex(h => h.length) , 3);   // 第一个维度列
-  const vals = await ev(`[...document.querySelectorAll('#boardBody tbody tr')]
-    .map(r => parseFloat(r.children[3].textContent) || 0)`);
-  const ok = vals.every((v, i, a) => i === 0 || a[i - 1] >= v);
-  chk(ok, `按维度「${dimKey}」降序排序`, vals.join(' '));
-  chk((byDim.tag || '').includes('降序') || (byDim.tag || '').includes('升序'),
-      '标题反映当前排序', byDim.tag);
+// 比较某一列：忽略 null/—，只要求非空值单调
+function monotonic(values, dir) {
+  const vs = values.filter(v => v !== null && v !== undefined);
+  return vs.every((v, i) => i === 0 || (dir < 0 ? vs[i - 1] >= v : vs[i - 1] <= v));
 }
 
+let b = await readBoard();
+chk(!!b && b.order.length >= 2, '排行榜有内容', b ? `${b.order.length} 行 · ${b.tag}` : '读不到 DOM');
+b = b || { order: [], header: [], nums: [] };
+chk(b.header.join('/') === '玩家/评分/输出/承伤/终局 HP', '表头为 玩家/评分/输出/承伤/终局 HP',
+    b.header.join('/'));
+chk(b.activeSort === 'personal_score' && b.ariaSort === 'descending',
+    '默认按评分降序', `${b.activeSort} ${b.ariaSort}`);
+chk(monotonic(b.order.map(x => x.nums[0]), -1), '评分列确实降序',
+    b.order.map(x => `${x.name}:${x.cells[0]}`).join(' '));
+// 本机玩家：没有 ★ 标记时说明这局认不出本机玩家（存档里没有 Steam ID），跳过而不是判失败
+if (b.order.some(x => x.starred)) {
+  chk(b.order.filter(x => x.starred).every(x => x.me), '本机玩家有高亮标记（.me 与 ★ 一致）');
+} else {
+  P('  · 本局认不出本机玩家（无 ★ 标记），跳过高亮断言');
+}
+
+// 点「输出」：换成按输出降序（第 2 个数字列）
+async function clickSort(key) {
+  await ev(`document.querySelector('#boardBody button[data-sort="${key}"]').click()`);
+  await sleep(600);
+  return readBoard();
+}
+let byOut = await clickSort('damage_dealt');
+chk(byOut.activeSort === 'damage_dealt' && byOut.ariaSort === 'descending',
+    '点「输出」后按输出降序', `${byOut.activeSort} ${byOut.ariaSort}`);
+chk(monotonic(byOut.order.map(x => x.nums[1]), -1), '输出列确实降序',
+    byOut.order.map(x => `${x.name}:${x.cells[1]}`).join(' '));
+
+// 再点一次同一个按钮：切正序
+let asc = await clickSort('damage_dealt');
+chk(asc.ariaSort === 'ascending', '再点一次切换为正序', `${asc.activeSort} ${asc.ariaSort}`);
+chk(monotonic(asc.order.map(x => x.nums[1]), 1), '输出列确实升序',
+    asc.order.map(x => `${x.name}:${x.cells[1]}`).join(' '));
+
+// 换到另一个维度，确认排序状态跟着走
+let byTaken = await clickSort('damage_taken');
+chk(byTaken.activeSort === 'damage_taken' && byTaken.ariaSort === 'descending',
+    '换「承伤」列后重置为降序', `${byTaken.activeSort} ${byTaken.ariaSort}`);
+chk(monotonic(byTaken.order.map(x => x.nums[2]), -1), '承伤列确实降序',
+    byTaken.order.map(x => `${x.name}:${x.cells[2]}`).join(' '));
+
 // ---------- 截图 ----------
-await ev(`document.querySelector('#boardBody th[data-sort="total"]').click()`);
+await clickSort('personal_score');
 await sleep(600);
 for (const theme of ['dark', 'light']) {
   await ev(`document.querySelector('.thbtn[data-theme="${theme}"]').click()`);

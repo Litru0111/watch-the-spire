@@ -211,7 +211,14 @@ class Dashboard:
                         st_t = float(r.get("start_time") or 0)
                         en_t = float(r.get("end_time") or 0)
                         rt = int(r.get("run_time") or 0)
-                        if str(r.get("source") or "") in ("replay", "live-aborted"):
+                        if str(r.get("source") or "") == "mod-forbidden":
+                            valid_by_run[rid] = False
+                            notes = r.get("notes") or {}
+                            names = (notes.get("forbidden_mods")
+                                     if isinstance(notes, dict) else None) or []
+                            invalid_by_run[rid] = ("含改写卡牌/怪物的 mod"
+                                                   + ("：" + "、".join(names) if names else ""))
+                        elif str(r.get("source") or "") in ("replay", "live-aborted"):
                             valid_by_run[rid] = False
                             invalid_by_run[rid] = ("回放残留"
                                                    if str(r.get("source")) == "replay"

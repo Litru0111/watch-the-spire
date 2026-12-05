@@ -180,6 +180,90 @@ if real.is_file():
 else:
     print("     （没有真实库，跳过）")
 
+print()
+print("⑧ 改写卡牌/怪物的 mod：按游戏日志的会话窗口判定")
+# 存档里**没有** mod 列表（实测搜 Anthony 0 命中），所以判据只能是游戏日志：
+# 真正加载的 mod 会打印 `[ModLaunchManager] loading <id> in the game's context`，
+# 被禁用的只有 `Skipping loading mod <id>` + `Found mod manifest file`。
+# 会话窗口来自日志文件名：godot<轮转时刻>.log 覆盖 [上一个轮转时刻, 本文件时刻)。
+import time as _t  # noqa: E402
+
+from sts2mon import mods as _mods  # noqa: E402
+
+fake = Path(tempfile.mkdtemp(prefix="sts2-logs-")) / "logs"
+fake.mkdir(parents=True)
+# 最早的文件只用来给下一个文件定窗口起点（它自己的起点未知）
+(fake / "godot2026-12-03T10.00.00.log").write_text(
+    "[INFO] [ModLaunchManager] loading DamageMeter in the game's context\n",
+    encoding="utf-8", newline="\n")
+# 会话一（12-03 10:00 → 12-04 22:27:46）：加载了东尼系列
+# 注意文件名里的时刻是**这个会话结束**的时刻，所以内容写在这个文件里。
+(fake / "godot2026-12-04T22.27.46.log").write_text(
+    "[INFO] Found mod manifest file X/MonsterAnthony.json\n"
+    "[INFO] Found mod manifest file X/AutoAnthony.json\n"
+    "[INFO] Skipping loading mod LexNinja2, it is set to disabled in settings\n"
+    "[INFO] Skipping loading mod AutoAnthony, it is set to disabled in settings\n"
+    "[INFO] [ModLaunchManager] loading DamageMeter in the game's context\n"
+    "[INFO] [ModLaunchManager] loading AutoAnthony in the game's context\n"
+    "[INFO] [ModLaunchManager] loading MonsterAnthony in the game's context\n",
+    encoding="utf-8", newline="\n")
+# 会话二（12-04 22:27:46 → 现在）：关掉了它们
+(fake / "godot.log").write_text(
+    "[INFO] Found mod manifest file X/AutoAnthony.json\n"
+    "[INFO] [ModLaunchManager] loading DamageMeter in the game's context\n",
+    encoding="utf-8", newline="\n")
+
+_orig_appdata = _mods.paths.sts2_appdata
+_mods.paths.sts2_appdata = lambda explicit=None: fake.parent  # noqa: ARG005
+_mods._FILE_CACHE.clear()
+_mods._SESSION_CACHE.clear()
+try:
+    ss = _mods.sessions()
+    check(len(ss) == 3, "解析出 3 个会话窗口", str([s.path for s in ss]))
+    check("AutoAnthony" in ss[1].mods and "MonsterAnthony" in ss[1].mods,
+          "会话一识别出两个禁用 mod", _mods.describe(ss[1].mods))
+    check("LexNinja2" not in ss[1].mods,
+          "只有 Skipping/manifest 的 mod 不算加载（防误判）")
+    check(ss[1].start is not None and ss[2].start == ss[1].end,
+          "窗口首尾相接（[上一轮转, 本轮转)）")
+    t_old = ss[1].start + 60
+    t_new = _t.time() - 30
+    names_old, where_old = _mods.forbidden_at(t_old)
+    names_new, _ = _mods.forbidden_at(t_new)
+    check(sorted(names_old) == ["东尼算法", "怪物东尼"],
+          "老会话里的对局识别为含禁用 mod", f"{names_old} @ {where_old}")
+    check(names_new == [], "新会话里的对局不受影响")
+
+    # 打标：老会话的对局标 mod-forbidden，新会话的保持 run_history
+    d2 = Path(tempfile.mkdtemp(prefix="sts2-mod-"))
+    s2 = Store(d2 / "t.db")
+    s2.save_run(mk("OLD_MODDED", start=t_old, end=t_old + 600, run_time=600))
+    s2.save_run(mk("NEW_CLEAN", start=t_new, end=t_new + 600, run_time=600))
+    marked = s2.mark_forbidden_mod_runs()
+    check([rid for rid, _ in marked] == ["OLD_MODDED"], "只标含禁用 mod 的那局",
+          str(marked))
+    check(s2.run_row("NEW_CLEAN")["source"] == "run_history", "干净对局没被误标")
+    old_row = s2.run_row("OLD_MODDED")
+    check(old_row["source"] == "mod-forbidden", "标记写成了 source=mod-forbidden")
+    check((old_row.get("notes") or {}).get("forbidden_mods") == ["东尼算法", "怪物东尼"],
+          "证据（哪些 mod、哪个会话日志）留在 notes 里",
+          str((old_row.get("notes") or {}).get("mod_session_log")))
+    check(s2.mark_forbidden_mod_runs() == [], "再跑一次为空（幂等）")
+    check(len(s2.all_run_rows()) == 2, "只是标记，不删数据")
+    s2.close()
+
+    # 没有日志时不能凭空判定（宁可放过也不误杀历史对局）
+    (fake / "godot.log").unlink()
+    (fake / "godot2026-12-03T10.00.00.log").unlink()
+    (fake / "godot2026-12-04T22.27.46.log").unlink()
+    _mods._FILE_CACHE.clear()
+    _mods._SESSION_CACHE.clear()
+    check(_mods.mods_at(t_old) == (frozenset(), ""), "日志不在了 → 不判定（空集合）")
+finally:
+    _mods.paths.sts2_appdata = _orig_appdata
+    _mods._FILE_CACHE.clear()
+    _mods._SESSION_CACHE.clear()
+
 ok = sum(1 for c, _ in results if c)
 print(f"\n结果: {ok}/{len(results)} 项通过")
 for c, label in results:

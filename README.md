@@ -98,17 +98,46 @@ watch-the-spire doctor
 | `skada_run_token.json` | 「新一局」的第一信号 | 同上目录 |
 | `rdps_meter/<seed>.json` | 更细的逐卡伤害/增益 | 同上目录 |
 | `history/*.run` | 对局结束后落盘的完整存档 | `<游戏数据>/steam/<id>/modded/profile*/saves/history/` |
-| `name_library.json` | 中文名称库（`extract` 从游戏 `.pck` 提取，2606 个 ID） | `.sts2mon/`（本程序自己的数据目录） |
+| `name_library.json` | 中文名称库（`extract` 从游戏 `.pck` 提取，3900+ 个 ID） | `.sts2mon/`（本程序自己的数据目录） |
 | `object-catalog.json` | 装了 DanmakuSpire 时并入，**不再必需** | `<游戏数据>/DanmakuSpire/` |
-| `logs/godot.log` | 出牌日志（伤害归因） | `<游戏数据>/logs/` |
+| `logs/godot*.log` | 出牌日志，以及**本局加载了哪些 mod** | `<游戏数据>/logs/` |
 
 `<游戏数据>` 在 Windows 上是 `%APPDATA%\SlayTheSpire2`。
+
+### 哪些对局不进列表
+
+对局列表只显示「真的能拿来比较」的对局。库里仍留着原始记录（一条都不删），
+只是打上 `source` 标记后不再出现在列表里：
+
+| `source` | 什么情况 | 判定依据 |
+|---|---|---|
+| `run_history` | 正常对局 | 游戏落盘的 `.run` |
+| `replay` | 回放残留（`demo` 重放出来的假对局） | `end_time - start_time` 与 `run_time` 差几十秒 |
+| `live-aborted` | 开局就退 / 回主菜单时落下的空局 | 无结局且时长极短 |
+| `mod-forbidden` | **用了会改写卡牌/怪物的 mod** | 见下 |
+
+`mod-forbidden` 目前涵盖 **东尼算法（AutoAnthony）** 与 **怪物东尼（MonsterAnthony）**：
+它们每局随机重写卡牌效果或怪物数值，那种对局的伤害、胜率跟正常对局没有可比性。
+
+判定方式：`.run` 存档里**没有** mod 列表（这一点实测确认过），所以只能读游戏日志 ——
+真正被加载的 mod 会留下 `[ModLaunchManager] loading <id> in the game's context`，
+被禁用的 mod 只有 `Skipping loading mod <id>` 与 `Found mod manifest file`，
+两者必须区分，否则会把「装了但关掉」的 mod 算进来。日志按会话切分
+（`godot.log` 是当前会话，`godot<时间>.log` 是上一次会话的收尾），
+把对局的 `start_time` 落进对应窗口即可得到「这局加载了什么」。
+
+名单可以自己改：在数据目录放 `forbidden_mods.json`，形如
+`{"某某Mod": "某某mod"}`（键是 mod 的 id，值只用于界面提示）。
+日志被清掉的历史对局**一律保留** —— 宁可放过，也不误杀。
+`sts2mon doctor` 的最后几行会直接告诉你「本局会话加载了 N 个 mod」以及是否命中。
 
 ### 能力边界（不掩饰）
 
 - 对局存档**离开该层才写入**，所以实时数据有一层延迟；战斗内数据来自 DamageMeter。
 - `.run` 里**没有**「本机是谁」的字段，只能靠存档路径里的 Steam ID 推断。
 - **无法检测是否用过 SL（读档）** —— 游戏不留下任何痕迹。
+- **mod 检测依赖游戏日志**：日志被游戏清掉或从没打开过游戏日志时无法判断，
+  这类对局会保留（不猜）。
 - **中文名不依赖 mod**：由 `extract` 从游戏本体的本地化表提取成名称库；
   没跑过 `extract` 且没装 DanmakuSpire 时，才会退化成英文 ID。
   少数**未实装/隐藏内容**在游戏里没有译文，这类 ID 会缺名（属正常，不是提取 bug）。
@@ -148,6 +177,7 @@ sts2mon.cmd doctor
 
 ```bat
 python tools\selftest.py                 # 端到端
+python tools\selftest_validity.py        # 无效对局（回放残留 / 空局 / 含禁用 mod）的识别与隐藏
 python tools\simulate_runs.py --runs 25  # 黑箱模拟器（不需要游戏）
 python tools\verify_sim_kills.py         # 验证模拟器「真能抓到 bug」（注入历史 bug 看是否报错）
 ```
@@ -175,6 +205,7 @@ python tools\verify_sim_kills.py         # 验证模拟器「真能抓到 bug」
 | `sts2mon/tracker.py` | 事件流 → 对局状态的状态机（含多人分流） |
 | `sts2mon/model.py` | 数据模型 + SQLite 持久化（含自愈式列迁移） |
 | `sts2mon/summary.py` | 局后总结与评分 |
+| `sts2mon/mods.py` | 从游戏日志判定每局加载了哪些 mod（排除改写卡牌/怪物的对局） |
 | `sts2mon/effects.py` | 卡牌/遗物文案与数值（含升级增量） |
 | `sts2mon/web.py` | HTTP 服务与 JSON 接口 |
 | `sts2mon/assets/dashboard.html` | 整个前端（单文件，无构建步骤） |

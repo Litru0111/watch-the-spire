@@ -18,6 +18,7 @@ from .glossary import Glossary, default_glossary
 from .live import LiveState, start_replay
 from .model import Store
 from . import paths
+from . import mods
 from .web import Dashboard
 
 # 数据目录统一由 paths 解析（显式参数 > STS2MON_DATA > 项目根/.sts2mon）。
@@ -260,6 +261,20 @@ def cmd_doctor(args) -> int:
     n = len(ctx.store.run_ids())
     print(f"[✓] 数据库可写: {ctx.db}（已有 {n} 场对局）")
 
+    # 5b. 游戏会话的 mod（用来判断对局该不该进列表）
+    sess, where = mods.current()
+    if sess:
+        bad, _ = mods.forbidden_now()
+        print(f"[{'!' if bad else '✓'}] 本局会话加载 {len(sess)} 个 mod（{where}）"
+              + ("  ← 含改写卡牌/怪物的 mod，这局不会被计入"
+                 if bad else ""))
+        if bad:
+            print(f"    禁用名单命中: {mods.describe(set(bad))}")
+            print("    名单可在数据目录的 forbidden_mods.json 里改"
+                  "（形如 {\"ModId\": \"中文名\"}）。")
+    else:
+        print("[·] 没读到游戏日志，无法判断 mod；相关对局一律保留。")
+
     # 6. Web 端口
     import socket
     port = args.port
@@ -306,6 +321,16 @@ def cmd_ingest(args) -> int:
             print(f"  ! {f.name}: {exc!r}")
     ctx.say(f"\n导入完成: 成功 {ok}，失败 {fail}")
     ctx.say(f"  其中 {enriched} 场补充了 rdps 战斗明细，{mapped} 场补充了完整地图布局")
+    # 这里必须**每轮都重扫**：`save_run` 会把 source 写回 'run_history'，
+    # 上一轮打的 mod-forbidden 标记会被冲掉。扫描本身只是读日志文件名 + 比对
+    # start_time，255 场实测 0.1 秒量级。
+    bad = ctx.store.mark_forbidden_mod_runs()
+    if bad:
+        names = sorted({n for _rid, ns in bad for n in ns})
+        ctx.say(f"  ⊘ {len(bad)} 场含 {('、'.join(names))}，已标记为无效"
+                f"（不出现在对局列表）: "
+                + ", ".join(rid for rid, _ in bad[:4])
+                + (" …" if len(bad) > 4 else ""))
     ov = Analytics(ctx.store, ctx.g).overview()
     ctx.say(f"全局: {ov['runs']} 场 · 胜率 {ov['win_rate']}% · "
             f"共 {ov['total_floors']} 层 / {ov['total_combats']} 战 / {ov['total_turns']} 回合")
@@ -527,6 +552,15 @@ def _run_watch(ctx: Ctx, args) -> int:
         if reps:
             print(f"   ⊘ 标记回放残留 {len(reps)} 条（不再出现在对局列表）: "
                   + ", ".join(reps[:4]) + (" …" if len(reps) > 4 else ""))
+        # 改写卡牌/怪物的 mod：这类对局的数字和正常对局没有可比性，
+        # 打上 source='mod-forbidden' 后同样从列表隐藏（不删）。
+        bad = ctx.store.mark_forbidden_mod_runs()
+        if bad:
+            names = sorted({n for _rid, ns in bad for n in ns})
+            print(f"   ⊘ 标记含 {('、'.join(names))} 的对局 {len(bad)} 条"
+                  f"（不再出现在对局列表）: "
+                  + ", ".join(rid for rid, _ in bad[:4])
+                  + (" …" if len(bad) > 4 else ""))
     except Exception as exc:
         print(f"   [!] 对局去重失败: {exc!r}")
 
@@ -575,6 +609,13 @@ def _run_watch(ctx: Ctx, args) -> int:
                             print(f"   ↩ 实时记录已并入 {run.run_id}")
                     ctx.store.close_stale_live_runs(keep="")
                     ingested_seeds.add(path.stem)
+                    # 刚打完的这局如果带着改写卡牌/怪物的 mod，立刻打标隐藏
+                    # （别等到下次 ingest 才发现列表里多了不该有的对局）
+                    bad = ctx.store.mark_forbidden_mod_runs()
+                    hit = dict(bad).get(run.run_id)
+                    if hit:
+                        print(f"   ⊘ 本局含 {'、'.join(hit)}，已标记为无效"
+                              f"（不出现在对局列表）")
                     print(f"   ✔ 已落库: {run.run_id}（种子）· {len(run.floors)} 层 · "
                           f"{len(run.combats)} 战")
                 except Exception as exc:

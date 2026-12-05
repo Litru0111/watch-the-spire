@@ -331,8 +331,14 @@ class RunState:
            所以这条规则不误伤。
 
         **不排除**「1 层但有战斗」的 —— 那是真的在第一层死了，是有效对局。
+
+        5. **含改写卡牌/怪物的 mod**（`source == "mod-forbidden"`）
+           `AutoAnthony`（东尼算法）/`MonsterAnthony`（怪物东尼）每局重新生成卡牌效果
+           或怪物属性，这些对局的评分与统计**彼此不可比**，也不该混进历史统计。
+           判据见 `sts2mon/mods.py`：`.run` 存档里没有 mod 列表，只能靠游戏日志的
+           会话窗口；由 `Store.mark_forbidden_mod_runs()` 打标。
         """
-        if str(self.source or "") in ("replay", "live-aborted"):
+        if str(self.source or "") in ("replay", "live-aborted", "mod-forbidden"):
             return False
         if self.start_time and self.end_time:
             if abs((self.end_time - self.start_time) - self.run_time) > 5:
@@ -1296,6 +1302,43 @@ class Store:
             self.execute("UPDATE runs SET source='replay' WHERE run_id=?", (rid,))
             fixed.append(rid)
         return fixed
+
+    def mark_forbidden_mod_runs(self) -> list[tuple[str, list[str]]]:
+        """把「用了改写卡牌/怪物的 mod」的对局标成 `source='mod-forbidden'`。
+
+        返回 `[(run_id, 中文 mod 名列表), ...]`。
+
+        **为什么标而不是删**：数据本身没坏，只是不该和正常对局混在一起。
+        打标后 `RunState.is_valid()` 会判它无效，界面据此隐藏；原始数据仍在。
+
+        判据来自游戏日志而不是存档（存档里没有 mod 列表）：
+        对局的 `start_time` 落在哪个会话窗口，就是那个会话加载的 mod 集合
+        —— 详见 `sts2mon/mods.py` 顶部。日志已经轮转掉的老对局查不到，
+        一律**不标**（没有证据就不下结论，宁可放过）。
+        """
+        from . import mods as mods_mod
+
+        marked: list[tuple[str, list[str]]] = []
+        for r in self.all_run_rows():
+            rid = str(r["run_id"])
+            src = str(r.get("source") or "")
+            if src in ("replay", "live-aborted", "mod-forbidden"):
+                continue
+            if r.get("live"):
+                # 进行中的先不动：跑完落盘时会再扫一遍，避免列表里闪一下
+                continue
+            names, where = mods_mod.forbidden_at(r.get("start_time"))
+            if not names:
+                continue
+            notes = r.get("notes") or {}
+            if not isinstance(notes, dict):
+                notes = {}
+            notes["forbidden_mods"] = list(names)
+            notes["mod_session_log"] = where
+            self.execute("UPDATE runs SET source='mod-forbidden', notes=? "
+                         "WHERE run_id=?", (_json(notes), rid))
+            marked.append((rid, list(names)))
+        return marked
 
     def all_run_rows(self) -> list[dict[str, Any]]:
         rows = self.query("SELECT * FROM runs ORDER BY COALESCE(start_time,0) DESC")
