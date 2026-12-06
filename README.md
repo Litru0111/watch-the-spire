@@ -82,7 +82,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\
 |---|---|
 | `-Port 8771` | 换端口（默认 8770）。开第二个实例、或者端口被占用时用 |
 | `-NoOpen` | 只起服务，不自动打开浏览器 |
-| `-ShowLog` | 启动后把日志目录打开 |
+| `-ShowLog` | 直接打开最新的监控日志 |
 
 几个要点：
 
