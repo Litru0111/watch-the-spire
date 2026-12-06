@@ -62,6 +62,44 @@ REM   → http://127.0.0.1:8770
 sts2mon.cmd watch
 ```
 
+### 静默启动（不弹黑框）
+
+上面两条命令都会占住一个命令行窗口。想双击就开、并且任务栏里干干净净，
+用仓库里的 `launcher\open-spire.ps1` —— 它用 `pythonw.exe` 起进程（GUI 子系统，
+根本不分配控制台），先跑一遍 `ingest` 再起 `watch`，然后把浏览器打开。
+
+做法：右键 → **新建快捷方式** → 对象位置填（把路径换成你的）：
+
+```
+powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\watch-the-spire\launcher\open-spire.ps1"
+```
+
+右键快捷方式 → 属性 → **更改图标**，选 `launcher\spire.ico`。
+
+参数：
+
+| 参数 | 作用 |
+|---|---|
+| `-Port 8771` | 换端口（默认 8770）。开第二个实例、或者端口被占用时用 |
+| `-NoOpen` | 只起服务，不自动打开浏览器 |
+| `-ShowLog` | 启动后把日志目录打开 |
+
+几个要点：
+
+- **不用 PATH 里的 `pythonw.exe`**。`WindowsApps` 下那个是「应用执行别名」，
+  它自己会再拉起一个真实进程，结果常驻父子两个、杀的时候还得先父后子。
+  脚本先用 `python.exe` 问出真实解释器（`sys.executable`），再从同目录取
+  `pythonw.exe`。
+- **pythonw 没有控制台，所以什么都写进日志**：`.sts2mon\logs\` 下的
+  `launcher-<端口>.log`（启动过程）、`watch-<端口>.log` + `.err.log`（服务本身）、
+  `ingest-<端口>.log` + `.err.log`（导入）。启动失败时会弹窗提示，并把
+  `watch` 的报错尾部一起显示出来。
+- **端口已经在跑就直接开页面**，不会重复起进程（实测热启动 0.5 秒）。
+- 脚本自己找项目根（脚本目录 / 上一级 / 上一级的子目录 / 再往上），
+  所以整个目录搬走、或者仓库多套了一层目录，都不用改脚本。
+- 脚本文件是 **UTF-8 带 BOM** 的，别用会掉 BOM 的编辑器另存 ——
+  PowerShell 5.1 读无 BOM 的 UTF-8 会按 ANSI 解析，中文全变乱码。
+
 ### 不用 .cmd 启动器
 
 `sts2mon.cmd` 会自动设好 `PYTHONPATH`，所以**从任何目录**调用都可以。
@@ -228,6 +266,7 @@ python tools\verify_sim_kills.py         # 验证模拟器「真能抓到 bug」
 | `tools/extract_names.py` | 从 `.pck` 提取**名称库**（不依赖任何 mod） |
 | `tools/extract_*.py` | 从 `.pck` / `.dll` 提取文案与数值 |
 | `tools/simulate_runs.py` | 黑箱对局模拟器 |
+| `launcher/open-spire.ps1` | 静默启动器（`pythonw` + 日志重定向），桌面快捷方式指向它 |
 
 更多设计说明见 [docs/](docs/)。
 
